@@ -27,7 +27,7 @@ func (p *ClusterCapPlanner) BuildVertices(ctx planner.Context) error {
 			return fmt.Errorf("failed to find cluster %q in state", clusterName)
 		}
 
-		for _, capId := range c {
+		for capId, status := range c {
 
 			cap := cluster.Capabilities.Find(capId)
 			if cap == nil {
@@ -39,7 +39,7 @@ func (p *ClusterCapPlanner) BuildVertices(ctx planner.Context) error {
 				return err
 			}
 
-			// if no tasks are generated, skip this Vertex
+			// if no tasks are generated, skip this vertex
 			if op == recipe.OperationUpdate &&
 				planner.GetTaskCount(ctx, r) == 0 {
 				logger.Warn("capability changed but its recipe has no update tasks; the change is not applied", "capability", capId, "cluster", clusterName)
@@ -53,7 +53,13 @@ func (p *ClusterCapPlanner) BuildVertices(ctx planner.Context) error {
 			}
 
 			vtx, err := planner.NewRecipeDagVertex(
-				workflow.PhaseCluster, clusterName, r, cap.Params, ctx, diff.BaseVertexData, cap.Import)
+				workflow.PhaseCluster,
+				clusterName,
+				r,
+				cap.Params,
+				ctx,
+				status.ToVertexData(),
+				cap.Import)
 			if err != nil {
 				return err
 			}

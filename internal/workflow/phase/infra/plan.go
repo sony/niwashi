@@ -32,7 +32,13 @@ func (p *InfraPlanner) BuildVertices(ctx planner.Context) error {
 		}
 
 		vtx, err := planner.NewRecipeDagVertex(
-			workflow.PhaseInfra, name, r, generator.Params, ctx, diff.BaseVertexData, generator.Import)
+			workflow.PhaseInfra,
+			name,
+			r,
+			generator.Params,
+			ctx,
+			nil,
+			generator.Import)
 		if err != nil {
 			return err
 		}

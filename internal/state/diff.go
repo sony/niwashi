@@ -21,17 +21,27 @@ type Diff struct {
 }
 
 type Difference struct {
-	Instance       []string       `json:"instance,omitempty" yaml:"instance,omitempty"`
-	Node           []string       `json:"node,omitempty" yaml:"node,omitempty"`
-	Cluster        []string       `json:"cluster,omitempty" yaml:"cluster,omitempty"`
-	Capability     CapabilityDiff `json:"capability,omitempty" yaml:"capability,omitempty"`
-	BaseVertexData map[string]any `json:"-" yaml:"-"`
+	Instance   []string       `json:"instance,omitempty" yaml:"instance,omitempty"`
+	Node       []string       `json:"node,omitempty" yaml:"node,omitempty"`
+	Cluster    []string       `json:"cluster,omitempty" yaml:"cluster,omitempty"`
+	Capability CapabilityDiff `json:"capability,omitempty" yaml:"capability,omitempty"`
 }
 
 type CapabilityDiff struct {
-	Node    map[string][]string `json:"node,omitempty" yaml:"node,omitempty"`
-	Cluster map[string][]string `json:"cluster,omitempty" yaml:"cluster,omitempty"`
+	Node    map[string]map[string]DifferenceStatus `json:"node,omitempty" yaml:"node,omitempty"`
+	Cluster map[string]map[string]DifferenceStatus `json:"cluster,omitempty" yaml:"cluster,omitempty"`
 }
+
+// don't add "params" and "import" fields
+type DifferenceStatus struct {
+	Reason string `json:"reason,omitempty" yaml:"reason,omitempty"`
+}
+
+const (
+	ReasonNone     = ""
+	ReasonUpdate   = "update"
+	ReasonDeferred = "deferred"
+)
 
 func keys[T any](m map[string]T) []string {
 	if m == nil {
@@ -70,20 +80,28 @@ func difference(a, b []string) []string {
 }
 
 // compute node capability difference: a - b
-func differenceCap[T *node.Node | *cluster.Cluster](a, b map[string]T, getCaps func(T) cap.CapabilityList) map[string][]string {
-	result := make(map[string][]string)
+func differenceCap[T *node.Node | *cluster.Cluster](a, b map[string]T, getCaps func(T) cap.CapabilityList) map[string]map[string]DifferenceStatus {
+	result := make(map[string]map[string]DifferenceStatus)
 	for nodeName, nodeA := range a {
 		capA := capKeys(getCaps(nodeA))
 		nodeB, exist := b[nodeName]
 		if !exist {
+			d := make(map[string]DifferenceStatus, len(capA))
+			for _, c := range capA {
+				d[c] = DifferenceStatus{Reason: ReasonNone}
+			}
 			// add all capabilities
-			result[nodeName] = capA
+			result[nodeName] = d
 			continue
 		}
 		capB := capKeys(getCaps(nodeB))
 		diff := difference(capA, capB)
 		if len(diff) > 0 {
-			result[nodeName] = diff
+			d := make(map[string]DifferenceStatus, len(diff))
+			for _, c := range diff {
+				d[c] = DifferenceStatus{Reason: ReasonNone}
+			}
+			result[nodeName] = d
 		}
 	}
 
@@ -95,12 +113,12 @@ func differenceCap[T *node.Node | *cluster.Cluster](a, b map[string]T, getCaps f
 }
 
 // compute node capability difference for changed params : a - b
-func differenceCapChange[T *node.Node | *cluster.Cluster](a, b map[string]T, getCaps func(T) cap.CapabilityList) (map[string][]string, error) {
+func differenceCapChange[T *node.Node | *cluster.Cluster](a, b map[string]T, getCaps func(T) cap.CapabilityList) (map[string]map[string]DifferenceStatus, error) {
 	// a->b
 	// recipe version: check semver
 	// params: compute hash and compare for changes
 
-	result := make(map[string][]string)
+	result := make(map[string]map[string]DifferenceStatus)
 	for name, targetA := range a {
 		// b exists?
 		targetB, exist := b[name]
@@ -108,6 +126,8 @@ func differenceCapChange[T *node.Node | *cluster.Cluster](a, b map[string]T, get
 			// node does not exist in b
 			continue
 		}
+
+		d := make(map[string]DifferenceStatus)
 
 		for capName, capA := range getCaps(targetA) {
 			// capB exists?
@@ -135,17 +155,22 @@ func differenceCapChange[T *node.Node | *cluster.Cluster](a, b map[string]T, get
 				// Version B is greater than version A. means "Upgrade"
 				// e.g., versionA = 1.0.0, versionB = 1.1.0
 				// newer version, then store the difference
-				result[name] = append(result[name], capName)
+				d[capName] = DifferenceStatus{Reason: ReasonUpdate}
 			} else if versionB.Equal(versionA) {
 				// same version, check for parameter changes
 				if capA.Params.Hash() != capB.Params.Hash() {
-					result[name] = append(result[name], capName)
+					d[capName] = DifferenceStatus{Reason: ReasonUpdate}
 				}
+
+				// todo: check deferred update
 			} else {
 				// This means "Downgrade"
 				// older version, then return error
 				return nil, fmt.Errorf("capability %s of %s has older version in target", capName, name)
 			}
+		}
+		if len(d) > 0 {
+			result[name] = d
 		}
 	}
 
@@ -180,11 +205,7 @@ func newUpdateDifference(initial, target *State) (*Difference, error) {
 	// - recipe version changes
 	// - params changes
 
-	diff := &Difference{
-		BaseVertexData: map[string]any{
-			"update": true,
-		},
-	}
+	diff := &Difference{}
 
 	// Check Capability params
 	capDiff, err := differenceCapChange(initial.Inventory.Nodes, target.Inventory.Nodes, func(n *node.Node) cap.CapabilityList {
@@ -262,4 +283,16 @@ func ComputeDestructDiff(initial, target *Stage) *Difference {
 
 func (d *Diff) String() string {
 	return fmt.Sprintf("Construct: %+v\nDestruct: %+v", d.Construct, d.Destruct)
+}
+
+func (ds *DifferenceStatus) ToVertexData() map[string]any {
+	if ds == nil {
+		return nil
+	}
+	if ds.Reason == ReasonNone {
+		return nil
+	}
+	return map[string]any{
+		"reason": ds.Reason,
+	}
 }

@@ -5,7 +5,6 @@ package state
 
 import (
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
@@ -45,7 +44,7 @@ func Test_differenceCapChange(t *testing.T) {
 		name    string
 		a       map[string]*node.Node
 		b       map[string]*node.Node
-		want    map[string][]string
+		want    map[string]map[string]DifferenceStatus
 		wantErr string // non-empty: error expected, matched as a substring
 	}{
 		{
@@ -102,7 +101,7 @@ func Test_differenceCapChange(t *testing.T) {
 					"cap1": {Version: "1.0.0", Params: types.Params{"memory": "2048"}},
 				}),
 			},
-			want: map[string][]string{"node1": {"cap1"}},
+			want: map[string]map[string]DifferenceStatus{"node1": {"cap1": DifferenceStatus{Reason: ReasonUpdate}}},
 		},
 		{
 			name: "upgraded version is a change regardless of params",
@@ -116,7 +115,7 @@ func Test_differenceCapChange(t *testing.T) {
 					"cap1": {Version: "1.1.0", Params: types.Params{"memory": "1024"}},
 				}),
 			},
-			want: map[string][]string{"node1": {"cap1"}},
+			want: map[string]map[string]DifferenceStatus{"node1": {"cap1": DifferenceStatus{Reason: ReasonUpdate}}},
 		},
 		{
 			name: "downgraded version is an error",
@@ -179,7 +178,30 @@ func Test_differenceCapChange(t *testing.T) {
 					"changed":   {Version: "1.0.0", Params: types.Params{"a": "2"}},
 				}),
 			},
-			want: map[string][]string{"node1": {"changed"}},
+			want: map[string]map[string]DifferenceStatus{"node1": {"changed": DifferenceStatus{Reason: ReasonUpdate}}},
+		},
+		{
+			// the unchanged capability makes sure that a later capability
+			// without a change does not drop the earlier ones either
+			name: "all changed capabilities on the same node are kept",
+			a: map[string]*node.Node{
+				"node1": newNode(cap.CapabilityList{
+					"params":    {Version: "1.0.0", Params: types.Params{"a": "1"}},
+					"upgraded":  {Version: "1.0.0"},
+					"unchanged": {Version: "1.0.0"},
+				}),
+			},
+			b: map[string]*node.Node{
+				"node1": newNode(cap.CapabilityList{
+					"params":    {Version: "1.0.0", Params: types.Params{"a": "2"}},
+					"upgraded":  {Version: "1.1.0"},
+					"unchanged": {Version: "1.0.0"},
+				}),
+			},
+			want: map[string]map[string]DifferenceStatus{"node1": {
+				"params":   {Reason: ReasonUpdate},
+				"upgraded": {Reason: ReasonUpdate},
+			}},
 		},
 		{
 			name: "multiple nodes are evaluated independently",
@@ -191,7 +213,7 @@ func Test_differenceCapChange(t *testing.T) {
 				"node1": newNode(cap.CapabilityList{"cap1": {Version: "1.0.0"}}),
 				"node2": newNode(cap.CapabilityList{"cap1": {Version: "2.0.0"}}),
 			},
-			want: map[string][]string{"node2": {"cap1"}},
+			want: map[string]map[string]DifferenceStatus{"node2": {"cap1": DifferenceStatus{Reason: ReasonUpdate}}},
 		},
 	}
 
@@ -212,10 +234,6 @@ func Test_differenceCapChange(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			// capability-map iteration order is randomized; sort before comparing.
-			for _, ids := range got {
-				sort.Strings(ids)
-			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("differenceCapChange() = %v, want %v", got, tt.want)
 			}
@@ -239,7 +257,7 @@ func Test_differenceCapChange_cluster(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := map[string][]string{"cluster1": {"cap1"}}
+	want := map[string]map[string]DifferenceStatus{"cluster1": {"cap1": DifferenceStatus{Reason: ReasonUpdate}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("differenceCapChange() = %v, want %v", got, want)
 	}

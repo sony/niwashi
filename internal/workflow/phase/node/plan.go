@@ -26,7 +26,7 @@ func (p *NodeCapPlanner) BuildVertices(ctx planner.Context) error {
 			return fmt.Errorf("failed to find node %q in state", nodeName)
 		}
 
-		for _, capId := range caps {
+		for capId, status := range caps {
 
 			cap := node.Capabilities.Find(capId)
 			if cap == nil {
@@ -52,7 +52,13 @@ func (p *NodeCapPlanner) BuildVertices(ctx planner.Context) error {
 			}
 
 			vtx, err := planner.NewRecipeDagVertex(
-				workflow.PhaseNode, nodeName, r, cap.Params, ctx, diff.BaseVertexData, cap.Import)
+				workflow.PhaseNode,
+				nodeName,
+				r,
+				cap.Params,
+				ctx,
+				status.ToVertexData(),
+				cap.Import)
 			if err != nil {
 				return err
 			}

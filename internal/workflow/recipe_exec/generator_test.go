@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sony/niwashi/internal/recipe"
 	"github.com/sony/niwashi/internal/types"
 	"github.com/sony/niwashi/internal/workflow"
 )
@@ -187,4 +188,45 @@ func TestCreateUserParams(t *testing.T) {
 			t.Errorf("job data changed: before %s, after %s", before, after)
 		}
 	})
+}
+
+// operationContext implements only Operation, which is the single
+// ApplyContext method operationOf uses. Calling any other method panics.
+type operationContext struct {
+	workflow.ApplyContext
+	op string
+}
+
+func (c *operationContext) Operation() string {
+	return c.op
+}
+
+func TestOperationOf(t *testing.T) {
+	tests := []struct {
+		name    string
+		ctxOp   string // the operation of the apply
+		data    any    // the data of the job
+		want    string
+		wantErr bool
+	}{
+		{name: "nil data", ctxOp: recipe.OperationConstruct, data: nil, want: recipe.OperationConstruct},
+		{name: "no reason", ctxOp: recipe.OperationConstruct, data: map[string]any{"params": map[string]any{}}, want: recipe.OperationConstruct},
+		{name: "empty reason in construct", ctxOp: recipe.OperationConstruct, data: map[string]any{"reason": ""}, want: recipe.OperationConstruct},
+		{name: "empty reason in destruct", ctxOp: recipe.OperationDestruct, data: map[string]any{"reason": ""}, want: recipe.OperationDestruct},
+		{name: "update", ctxOp: recipe.OperationConstruct, data: map[string]any{"reason": "update"}, want: recipe.OperationUpdate},
+		{name: "deferred", ctxOp: recipe.OperationConstruct, data: map[string]any{"reason": "deferred"}, want: recipe.OperationUpdate},
+		{name: "unknown reason", ctxOp: recipe.OperationConstruct, data: map[string]any{"reason": "upgrade"}, wantErr: true},
+		{name: "reason is not a string", ctxOp: recipe.OperationConstruct, data: map[string]any{"reason": true}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := operationOf(&operationContext{op: tt.ctxOp}, &workflow.Job{Data: tt.data})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("operationOf() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("operationOf() = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }

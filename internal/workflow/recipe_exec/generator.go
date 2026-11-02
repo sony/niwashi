@@ -209,6 +209,27 @@ func NewRecipeTaskGenerator(ctx workflow.ApplyContext, job *workflow.Job) (TaskG
 	return g, nil
 }
 
+func operationOf(ctx workflow.ApplyContext, job *workflow.Job) (string, error) {
+	op := ctx.Operation()
+	if reason, exist := job.GetFromData("reason"); exist {
+		if reasonStr, ok := reason.(string); ok {
+			switch reasonStr {
+			case state.ReasonNone:
+			case state.ReasonUpdate:
+				op = recipe.OperationUpdate
+			case state.ReasonDeferred:
+				op = recipe.OperationUpdate
+				// todo: handle deferred operation
+			default:
+				return "", fmt.Errorf("unsupported reason %q", reasonStr)
+			}
+		} else {
+			return "", fmt.Errorf("reason is not a string")
+		}
+	}
+	return op, nil
+}
+
 func _newRecipeTaskGenerator(ctx workflow.ApplyContext, job *workflow.Job) (*taskGenerator, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("invalid task context")
@@ -226,11 +247,9 @@ func _newRecipeTaskGenerator(ctx workflow.ApplyContext, job *workflow.Job) (*tas
 		return nil, fmt.Errorf("failed to create user params: %s", err)
 	}
 
-	op := ctx.Operation()
-	if update, ok := job.GetFromData("update"); ok {
-		if updateBool, ok := update.(bool); ok && updateBool {
-			op = recipe.OperationUpdate
-		}
+	op, err := operationOf(ctx, job)
+	if err != nil {
+		return nil, err
 	}
 
 	r := NewRecipeSpec(rawRecipe, op)
