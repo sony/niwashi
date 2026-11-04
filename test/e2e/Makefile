@@ -2,7 +2,7 @@
 export
 
 all:
-	go test ./... -tags e2e
+	go test ./... -tags e2e -count=1
 
 Test%:
-	go test ./... -tags e2e -run $@
+	go test ./... -tags e2e -count=1 -run $@

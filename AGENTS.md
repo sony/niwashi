@@ -23,7 +23,7 @@ make lint           # golangci-lint run ./internal/... ./cmd/...
 
 ```bash
 make unit-test      # go test ./internal/... ./cmd/... --cover
-make e2e-test        # go test ./test/e2e/... -tags e2e (starts a Docker container per test; requires a running Docker daemon and network access to pull the SSH server image)
+make e2e-test        # go test ./test/e2e/... -tags e2e -count=1 (starts a Docker container per test; requires a running Docker daemon and network access to pull the SSH server image)
 make check            # lint + unit-test + e2e-test
 ```
 
