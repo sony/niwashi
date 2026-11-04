@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/sony/niwashi/internal/cap"
 	"github.com/sony/niwashi/internal/cmap"
 	"github.com/sony/niwashi/internal/logger"
 	"github.com/sony/niwashi/internal/recipe"
+	"github.com/sony/niwashi/internal/state"
 	"github.com/sony/niwashi/internal/types"
 	"github.com/sony/niwashi/internal/workflow"
 )
@@ -348,14 +350,77 @@ func ResolveToolAlias(operation string, finder cmap.RecipeFinder, r *recipe.Reci
 	return err
 }
 
-func GetTaskCount(ctx Context, r *recipe.Recipe) int {
+func GetTaskCount(op string, r *recipe.Recipe) int {
 	count := 0
 
 	for _, t := range r.Spec.Tasks {
-		if t.Operation == ctx.Operation() {
+		if t.Operation == op {
 			count++
 		}
 	}
 
 	return count
+}
+
+func BuildCapabilityVertices(
+	ctx Context,
+	phase string,
+	capsDiff map[string]map[string]state.DifferenceStatus,
+	getCapabilityList func(string) (cap.CapabilityList, error)) error {
+
+	// Capabilities
+	for name, caps := range capsDiff {
+
+		capabilities, err := getCapabilityList(name)
+		if err != nil {
+			return err
+		}
+
+		for capId, status := range caps {
+
+			c := capabilities.Find(capId)
+			if c == nil {
+				return fmt.Errorf("failed to find capability %q in %s %q", capId, phase, name)
+			}
+
+			r, err := ctx.FindRecipe(c.SearchId(capId))
+			if err != nil {
+				return err
+			}
+
+			realOp, err := state.OperationFor(ctx.Operation(), status.Reason)
+			if err != nil {
+				return err
+			}
+
+			// if no tasks are generated, skip this vertex
+			if realOp == recipe.OperationUpdate &&
+				GetTaskCount(realOp, r) == 0 {
+				logger.Warn("capability changed but its recipe has no update tasks; the change is not applied", "capability", capId, phase, name)
+				ctx.AddSkippedRecipe(phase, name, r.Fqid())
+				continue
+			}
+
+			err = ResolveToolAlias(realOp, ctx, r)
+			if err != nil {
+				return err
+			}
+
+			vtx, err := NewRecipeDagVertex(
+				phase,
+				name,
+				r,
+				c.Params,
+				ctx,
+				status.ToVertexData(),
+				c.Import)
+			if err != nil {
+				return err
+			}
+
+			ctx.AddVertex(vtx)
+		}
+	}
+
+	return nil
 }

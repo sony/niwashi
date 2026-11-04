@@ -11,6 +11,7 @@ import (
 	"github.com/sony/niwashi/internal/cap"
 	"github.com/sony/niwashi/internal/cluster"
 	"github.com/sony/niwashi/internal/node"
+	"github.com/sony/niwashi/internal/recipe"
 	"github.com/sony/niwashi/internal/types"
 )
 
@@ -260,5 +261,46 @@ func Test_differenceCapChange_cluster(t *testing.T) {
 	want := map[string]map[string]DifferenceStatus{"cluster1": {"cap1": DifferenceStatus{Reason: ReasonUpdate}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("differenceCapChange() = %v, want %v", got, want)
+	}
+}
+
+func TestOperationFor(t *testing.T) {
+	const (
+		construct = recipe.OperationConstruct
+		destruct  = recipe.OperationDestruct
+		update    = recipe.OperationUpdate
+	)
+	tests := []struct {
+		name      string
+		operation string
+		reason    string
+		want      string
+		wantErr   bool
+	}{
+		{name: "construct without reason", operation: construct, reason: ReasonNone, want: construct},
+		{name: "construct with update", operation: construct, reason: ReasonUpdate, want: update},
+		{name: "construct with deferred", operation: construct, reason: ReasonDeferred, want: update},
+		{name: "construct with an unknown reason", operation: construct, reason: "upgrade", wantErr: true},
+		// destruct does not look at the reason
+		{name: "destruct without reason", operation: destruct, reason: ReasonNone, want: destruct},
+		{name: "destruct with update", operation: destruct, reason: ReasonUpdate, want: destruct},
+		{name: "destruct with deferred", operation: destruct, reason: ReasonDeferred, want: destruct},
+		{name: "destruct with an unknown reason", operation: destruct, reason: "upgrade", want: destruct},
+		// the planner passes update while it builds the vertices of the update diff
+		{name: "update without reason", operation: update, reason: ReasonNone, want: update},
+		{name: "update with update", operation: update, reason: ReasonUpdate, want: update},
+		{name: "unknown operation", operation: "upgrade", reason: ReasonNone, wantErr: true},
+		{name: "empty operation", operation: "", reason: ReasonUpdate, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := OperationFor(tt.operation, tt.reason)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("OperationFor(%q, %q) error = %v, wantErr %v", tt.operation, tt.reason, err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("OperationFor(%q, %q) = %q, want %q", tt.operation, tt.reason, got, tt.want)
+			}
+		})
 	}
 }

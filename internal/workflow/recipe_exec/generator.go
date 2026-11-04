@@ -212,20 +212,11 @@ func NewRecipeTaskGenerator(ctx workflow.ApplyContext, job *workflow.Job) (TaskG
 func operationOf(ctx workflow.ApplyContext, job *workflow.Job) (string, error) {
 	op := ctx.Operation()
 	if reason, exist := job.GetFromData("reason"); exist {
-		if reasonStr, ok := reason.(string); ok {
-			switch reasonStr {
-			case state.ReasonNone:
-			case state.ReasonUpdate:
-				op = recipe.OperationUpdate
-			case state.ReasonDeferred:
-				op = recipe.OperationUpdate
-				// todo: handle deferred operation
-			default:
-				return "", fmt.Errorf("unsupported reason %q", reasonStr)
-			}
-		} else {
+		reasonStr, ok := reason.(string)
+		if !ok {
 			return "", fmt.Errorf("reason is not a string")
 		}
+		return state.OperationFor(op, reasonStr)
 	}
 	return op, nil
 }

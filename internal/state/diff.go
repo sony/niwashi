@@ -12,6 +12,7 @@ import (
 	"github.com/sony/niwashi/internal/cap"
 	"github.com/sony/niwashi/internal/cluster"
 	"github.com/sony/niwashi/internal/node"
+	"github.com/sony/niwashi/internal/recipe"
 )
 
 type Diff struct {
@@ -294,5 +295,23 @@ func (ds *DifferenceStatus) ToVertexData() map[string]any {
 	}
 	return map[string]any{
 		"reason": ds.Reason,
+	}
+}
+
+func OperationFor(operation, reason string) (string, error) {
+	switch operation {
+	case recipe.OperationConstruct:
+		switch reason {
+		case ReasonUpdate, ReasonDeferred:
+			return recipe.OperationUpdate, nil
+		case ReasonNone:
+			return operation, nil
+		default:
+			return "", fmt.Errorf("unsupported reason %q", reason)
+		}
+	case recipe.OperationDestruct, recipe.OperationUpdate:
+		return operation, nil
+	default:
+		return "", fmt.Errorf("unsupported operation %q", operation)
 	}
 }
