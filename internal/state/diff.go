@@ -17,7 +17,6 @@ import (
 
 type Diff struct {
 	Construct *Difference `json:"construct,omitempty" yaml:"construct,omitempty"`
-	Update    *Difference `json:"update,omitempty" yaml:"update,omitempty"`
 	Destruct  *Difference `json:"destruct,omitempty" yaml:"destruct,omitempty"`
 }
 
@@ -36,6 +35,41 @@ type CapabilityDiff struct {
 // don't add "params" and "import" fields
 type DifferenceStatus struct {
 	Reason string `json:"reason,omitempty" yaml:"reason,omitempty"`
+}
+
+func (c *CapabilityDiff) IsEmpty() bool {
+	return c == nil || (len(c.Node) == 0 && len(c.Cluster) == 0)
+}
+
+func (c *CapabilityDiff) Merge(other *CapabilityDiff) {
+
+	if len(other.Node) != 0 {
+		if c.Node == nil {
+			c.Node = make(map[string]map[string]DifferenceStatus)
+		}
+		for nodeName, caps := range other.Node {
+			if _, exist := c.Node[nodeName]; !exist {
+				c.Node[nodeName] = make(map[string]DifferenceStatus)
+			}
+			for capName, status := range caps {
+				c.Node[nodeName][capName] = status
+			}
+		}
+	}
+
+	if len(other.Cluster) != 0 {
+		if c.Cluster == nil {
+			c.Cluster = make(map[string]map[string]DifferenceStatus)
+		}
+		for clusterName, caps := range other.Cluster {
+			if _, exist := c.Cluster[clusterName]; !exist {
+				c.Cluster[clusterName] = make(map[string]DifferenceStatus)
+			}
+			for capName, status := range caps {
+				c.Cluster[clusterName][capName] = status
+			}
+		}
+	}
 }
 
 const (
@@ -259,27 +293,33 @@ func normalizeForDiff(s *Stage) *State {
 	return ret
 }
 
-func ComputeConstructDiff(initial, target *Stage) *Difference {
+func NewDiffForConstruct(initial, target *Stage) (*Diff, error) {
 
 	i := normalizeForDiff(initial)
 	t := normalizeForDiff(target)
 
-	return newAppearanceDifference(t, i)
+	d := newAppearanceDifference(t, i)
+
+	ud, err := newUpdateDifference(i, t)
+	if err != nil {
+		return nil, err
+	}
+
+	// Merge capability
+	d.Capability.Merge(&ud.Capability)
+
+	return &Diff{
+		Construct: d,
+	}, nil
 }
 
-func ComputeUpdateDiff(initial, target *Stage) (*Difference, error) {
+func NewDiffForDestruct(initial, target *Stage) (*Diff, error) {
 	i := normalizeForDiff(initial)
 	t := normalizeForDiff(target)
 
-	return newUpdateDifference(i, t)
-}
-
-func ComputeDestructDiff(initial, target *Stage) *Difference {
-
-	i := normalizeForDiff(initial)
-	t := normalizeForDiff(target)
-
-	return newAppearanceDifference(i, t)
+	return &Diff{
+		Destruct: newAppearanceDifference(i, t),
+	}, nil
 }
 
 func (d *Diff) String() string {
@@ -309,8 +349,10 @@ func OperationFor(operation, reason string) (string, error) {
 		default:
 			return "", fmt.Errorf("unsupported reason %q", reason)
 		}
-	case recipe.OperationDestruct, recipe.OperationUpdate:
+	case recipe.OperationDestruct:
 		return operation, nil
+	case recipe.OperationUpdate:
+		return "", fmt.Errorf("update is not a base operation")
 	default:
 		return "", fmt.Errorf("unsupported operation %q", operation)
 	}

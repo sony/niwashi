@@ -388,20 +388,20 @@ func BuildCapabilityVertices(
 				return err
 			}
 
-			realOp, err := state.OperationFor(ctx.Operation(), status.Reason)
+			operation, err := state.OperationFor(ctx.Operation(), status.Reason)
 			if err != nil {
 				return err
 			}
 
 			// if no tasks are generated, skip this vertex
-			if realOp == recipe.OperationUpdate &&
-				GetTaskCount(realOp, r) == 0 {
+			if operation == recipe.OperationUpdate &&
+				GetTaskCount(operation, r) == 0 {
 				logger.Warn("capability changed but its recipe has no update tasks; the change is not applied", "capability", capId, phase, name)
 				ctx.AddSkippedRecipe(phase, name, r.Fqid())
 				continue
 			}
 
-			err = ResolveToolAlias(realOp, ctx, r)
+			err = ResolveToolAlias(operation, ctx, r)
 			if err != nil {
 				return err
 			}

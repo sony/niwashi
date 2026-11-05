@@ -4,17 +4,35 @@
 package planner
 
 import (
+	"reflect"
 	"testing"
 
+	"github.com/sony/niwashi/internal/cap"
 	"github.com/sony/niwashi/internal/node"
 	"github.com/sony/niwashi/internal/plan"
 	"github.com/sony/niwashi/internal/state"
+	"github.com/sony/niwashi/internal/types"
 )
 
 func newStateWithNodes(names ...string) *state.State {
 	s := state.NewState()
 	for _, name := range names {
 		s.Inventory.Nodes[name] = &node.Node{}
+	}
+	return s
+}
+
+// newStateWithCapabilities returns a state with node cp that has the
+// capability org/app with the params, and the nodes with the capability org/lib.
+func newStateWithCapabilities(params types.Params, nodes ...string) *state.State {
+	s := state.NewState()
+	s.Inventory.Nodes["cp"] = &node.Node{Capabilities: cap.CapabilityList{
+		"org/app": {Version: "1.0.0", Params: params},
+	}}
+	for _, name := range nodes {
+		s.Inventory.Nodes[name] = &node.Node{Capabilities: cap.CapabilityList{
+			"org/lib": {Version: "1.0.0"},
+		}}
 	}
 	return s
 }
@@ -26,15 +44,30 @@ func TestPlanner_computeDiff(t *testing.T) {
 		initial       *state.State
 		target        *state.State
 		wantConstruct []string
-		wantDestruct  []string
-		wantErr       bool
+		// the capabilities of the construct diff; nil means not checked
+		wantConstructCaps map[string]map[string]state.DifferenceStatus
+		wantDestruct      []string
+		wantErr           bool
 	}{
 		{
-			name:          "default mode computes construct and update diffs",
+			name:          "default mode computes the construct diff only",
 			mode:          plan.ModeDefault,
 			initial:       newStateWithNodes("cp"),
 			target:        newStateWithNodes("cp", "worker"),
 			wantConstruct: []string{"worker"},
+		},
+		{
+			// a new capability has no reason, and a changed one is merged
+			// into the construct diff with the reason update
+			name:          "default mode merges the updated capabilities into the construct diff",
+			mode:          plan.ModeDefault,
+			initial:       newStateWithCapabilities(types.Params{"memory": "1024"}),
+			target:        newStateWithCapabilities(types.Params{"memory": "2048"}, "worker"),
+			wantConstruct: []string{"worker"},
+			wantConstructCaps: map[string]map[string]state.DifferenceStatus{
+				"cp":     {"org/app": {Reason: state.ReasonUpdate}},
+				"worker": {"org/lib": {Reason: state.ReasonNone}},
+			},
 		},
 		{
 			name:         "destroy mode computes destruct diff",
@@ -80,17 +113,27 @@ func TestPlanner_computeDiff(t *testing.T) {
 
 			switch tt.mode {
 			case plan.ModeDefault:
-				if d.Construct == nil || d.Update == nil || d.Destruct != nil {
-					t.Fatalf("diff = %+v, want construct and update only", d)
-				}
-				assertNodes(t, "Construct.Node", d.Construct.Node, tt.wantConstruct)
+				assertConstructDiff(t, d, tt.wantConstruct, tt.wantConstructCaps)
 			default:
-				if d.Destruct == nil || d.Construct != nil || d.Update != nil {
+				if d.Destruct == nil || d.Construct != nil {
 					t.Fatalf("diff = %+v, want destruct only", d)
 				}
 				assertNodes(t, "Destruct.Node", d.Destruct.Node, tt.wantDestruct)
 			}
 		})
+	}
+}
+
+// assertConstructDiff checks that the diff has the construct diff only, with
+// the nodes and, unless wantCaps is nil, the capabilities of the nodes.
+func assertConstructDiff(t *testing.T, d *state.Diff, wantNodes []string, wantCaps map[string]map[string]state.DifferenceStatus) {
+	t.Helper()
+	if d.Construct == nil || d.Destruct != nil {
+		t.Fatalf("diff = %+v, want construct only", d)
+	}
+	assertNodes(t, "Construct.Node", d.Construct.Node, wantNodes)
+	if wantCaps != nil && !reflect.DeepEqual(d.Construct.Capability.Node, wantCaps) {
+		t.Errorf("Construct.Capability.Node = %v, want %v", d.Construct.Capability.Node, wantCaps)
 	}
 }
 

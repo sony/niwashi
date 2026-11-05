@@ -17,7 +17,6 @@ type Context interface {
 	StageView() *state.StageView     // target state
 	BaseStageView() *state.StageView // base state
 	Diff() *state.Difference
-	UpdateDiff() *state.Difference
 	Graph() *workflow.DagGraph
 	AddSkippedRecipe(phase, target, fqid string)
 	InitGraph() workflow.Graph
@@ -30,7 +29,7 @@ type context struct {
 	initGraph *workflow.DagGraph
 
 	stageView, baseStageView *state.StageView
-	diff, diffUpdate         *state.Difference
+	diff                     *state.Difference
 	skippedRecipe            []string
 }
 
@@ -71,10 +70,8 @@ func (pc *context) WithStage(stageName string, s, baseState *state.State, diffMa
 	if exists && diffSpec != nil {
 		if newCtx.operation == recipe.OperationDestruct {
 			newCtx.diff = diffSpec.Destruct
-			newCtx.diffUpdate = nil
 		} else {
 			newCtx.diff = diffSpec.Construct
-			newCtx.diffUpdate = diffSpec.Update
 		}
 	}
 
@@ -99,10 +96,6 @@ func (pc *context) BaseStageView() *state.StageView {
 
 func (pc *context) Diff() *state.Difference {
 	return pc.diff
-}
-
-func (pc *context) UpdateDiff() *state.Difference {
-	return pc.diffUpdate
 }
 
 func (pc *context) Graph() *workflow.DagGraph {

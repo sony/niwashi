@@ -4,9 +4,12 @@
 package state_test
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sony/niwashi/internal/cap"
 	"github.com/sony/niwashi/internal/cluster"
 	"github.com/sony/niwashi/internal/instance"
 	"github.com/sony/niwashi/internal/node"
@@ -192,41 +195,83 @@ func TestState_StageView_InitStage(t *testing.T) {
 	}
 }
 
-func TestComputeDiff_Stage(t *testing.T) {
+// newConstructDiff returns the construct diff of the stages, and checks that
+// it is the only diff.
+func newConstructDiff(t *testing.T, initial, target *state.Stage) *state.Difference {
+	t.Helper()
+	d, err := state.NewDiffForConstruct(initial, target)
+	if err != nil {
+		t.Fatalf("NewDiffForConstruct() error = %v", err)
+	}
+	if d.Construct == nil || d.Destruct != nil {
+		t.Fatalf("NewDiffForConstruct() = %+v, want construct only", d)
+	}
+	return d.Construct
+}
+
+// newDestructDiff returns the destruct diff of the stages, and checks that
+// it is the only diff.
+func newDestructDiff(t *testing.T, initial, target *state.Stage) *state.Difference {
+	t.Helper()
+	d, err := state.NewDiffForDestruct(initial, target)
+	if err != nil {
+		t.Fatalf("NewDiffForDestruct() error = %v", err)
+	}
+	if d.Destruct == nil || d.Construct != nil {
+		t.Fatalf("NewDiffForDestruct() = %+v, want destruct only", d)
+	}
+	return d.Destruct
+}
+
+// assertDiffNodes checks the nodes and the node capabilities of the diff.
+// An empty wantNodes means no node and no capability.
+func assertDiffNodes(t *testing.T, d *state.Difference, wantNodes []string, wantCaps map[string]map[string]state.DifferenceStatus) {
+	t.Helper()
+	if len(wantNodes) == 0 {
+		if len(d.Node) != 0 || !d.Capability.IsEmpty() {
+			t.Errorf("diff = %+v, want no node and no capability", d)
+		}
+		return
+	}
+	if !slices.Equal(d.Node, wantNodes) {
+		t.Errorf("Node = %v, want %v", d.Node, wantNodes)
+	}
+	if !reflect.DeepEqual(d.Capability.Node, wantCaps) {
+		t.Errorf("Capability.Node = %v, want %v", d.Capability.Node, wantCaps)
+	}
+}
+
+func TestNewDiff_Stage(t *testing.T) {
+	// the capability lets the update side compare a version and params
 	stage := &state.Stage{
-		Inventory: &state.Inventory{Nodes: map[string]*node.Node{"gateway": {}}},
+		Inventory: &state.Inventory{Nodes: map[string]*node.Node{"gateway": {
+			Capabilities: cap.CapabilityList{
+				"org/proxy": {Version: "1.0.0", Params: types.Params{"port": 3128}},
+			},
+		}}},
+	}
+	gateway := []string{"gateway"}
+	gatewayCaps := map[string]map[string]state.DifferenceStatus{
+		"gateway": {"org/proxy": {Reason: state.ReasonNone}},
 	}
 
 	t.Run("construct from nil", func(t *testing.T) {
-		d := state.ComputeConstructDiff(nil, stage)
-		if d == nil || len(d.Node) != 1 || d.Node[0] != "gateway" {
-			t.Errorf("ComputeConstructDiff() = %+v, want node gateway", d)
-		}
+		assertDiffNodes(t, newConstructDiff(t, nil, stage), gateway, gatewayCaps)
 	})
 
 	t.Run("destruct to nil", func(t *testing.T) {
-		d := state.ComputeDestructDiff(stage, nil)
-		if d == nil || len(d.Node) != 1 || d.Node[0] != "gateway" {
-			t.Errorf("ComputeDestructDiff() = %+v, want node gateway", d)
-		}
+		assertDiffNodes(t, newDestructDiff(t, stage, nil), gateway, gatewayCaps)
 	})
 
 	t.Run("no change", func(t *testing.T) {
-		if d := state.ComputeConstructDiff(stage, stage); d != nil && len(d.Node) != 0 {
-			t.Errorf("ComputeConstructDiff() = %+v, want no node", d)
-		}
-		if d := state.ComputeDestructDiff(stage, stage); d != nil && len(d.Node) != 0 {
-			t.Errorf("ComputeDestructDiff() = %+v, want no node", d)
-		}
+		// no node to construct and no capability to update
+		assertDiffNodes(t, newConstructDiff(t, stage, stage), nil, nil)
+		assertDiffNodes(t, newDestructDiff(t, stage, stage), nil, nil)
 	})
 
 	t.Run("both nil", func(t *testing.T) {
-		if d := state.ComputeConstructDiff(nil, nil); d != nil && len(d.Node) != 0 {
-			t.Errorf("ComputeConstructDiff(nil, nil) = %+v, want no node", d)
-		}
-		if _, err := state.ComputeUpdateDiff(nil, nil); err != nil {
-			t.Errorf("ComputeUpdateDiff(nil, nil) error = %v", err)
-		}
+		assertDiffNodes(t, newConstructDiff(t, nil, nil), nil, nil)
+		assertDiffNodes(t, newDestructDiff(t, nil, nil), nil, nil)
 	})
 }
 

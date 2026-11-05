@@ -212,26 +212,21 @@ func (p *Planner) computeDiff(stages []string) (map[string]*state.Diff, error) {
 	diffMap := make(map[string]*state.Diff)
 
 	for _, stage := range stages {
-		diff := &state.Diff{}
+		var diff *state.Diff
+		var err error
 		initial, _ := p.initial.FindStage(stage)
 		target, _ := p.target.FindStage(stage)
 		switch p.mode {
 		case plan.ModeDefault:
-			// compute construct diff
-			d := state.ComputeConstructDiff(initial, target)
-			diff.Construct = d
-
-			// compute update diff
-			d, err := state.ComputeUpdateDiff(initial, target)
-			if err != nil {
+			if diff, err = state.NewDiffForConstruct(initial, target); err != nil {
 				return nil, err
 			}
-			diff.Update = d
 			diffMap[stage] = diff
 
 		case plan.ModeDestroy, plan.ModePrune:
-			d := state.ComputeDestructDiff(initial, target)
-			diff.Destruct = d
+			if diff, err = state.NewDiffForDestruct(initial, target); err != nil {
+				return nil, err
+			}
 			diffMap[stage] = diff
 		default:
 			return nil, fmt.Errorf("invalid plan mode: %s", p.mode)
@@ -293,82 +288,26 @@ func (p *Planner) validateTargetState() error {
 	return nil
 }
 
-type contextWrapper struct {
-	Context
-	diffs      []*state.Difference
-	operations []string
-}
-
-func newContextWrapper(ctx Context) *contextWrapper {
-	diffs := []*state.Difference{}
-	operations := []string{}
-
-	if ctx.Diff() != nil {
-		diffs = append(diffs, ctx.Diff())
-		operations = append(operations, ctx.Operation())
-	}
-	if ctx.UpdateDiff() != nil {
-		diffs = append(diffs, ctx.UpdateDiff())
-		operations = append(operations, recipe.OperationUpdate)
-	}
-
-	return &contextWrapper{
-		Context:    ctx,
-		diffs:      diffs,
-		operations: operations}
-}
-
-// overwrite Diff method to return the update diff instead of the original diff
-func (cw *contextWrapper) Diff() *state.Difference {
-	if len(cw.diffs) == 0 {
-		return nil
-	}
-	return cw.diffs[0]
-}
-
-func (cw *contextWrapper) Consumable() bool {
-	return len(cw.diffs) > 0
-}
-
-func (cw *contextWrapper) Consume() {
-	if len(cw.diffs) == 0 {
-		return
-	}
-	cw.diffs = cw.diffs[1:]
-	cw.operations = cw.operations[1:]
-}
-
-func (cw *contextWrapper) Operation() string {
-	if len(cw.operations) == 0 {
-		return cw.Context.Operation()
-	}
-	return cw.operations[0]
-}
-
 func CreateGraph(ctx Context) error {
 
-	cw := newContextWrapper(ctx)
-	if !cw.Consumable() {
+	if ctx.Diff() == nil {
 		return nil
 	}
 
 	phasePlanners := GetPhasePlanners()
 	phases := workflow.GetOrderedPhase()
 
-	for cw.Consumable() {
-		// Build vertices
-		for _, phase := range phases {
-			if planner := phasePlanners[phase]; planner != nil {
-				if err := planner.BuildVertices(cw); err != nil {
-					return err
-				}
+	// Build vertices
+	for _, phase := range phases {
+		if planner := phasePlanners[phase]; planner != nil {
+			if err := planner.BuildVertices(ctx); err != nil {
+				return err
 			}
 		}
-		cw.Consume()
 	}
 
 	// Resolve dependencies and build edges
-	vertices := cw.GetVertices()
+	vertices := ctx.GetVertices()
 
 	omit := true
 	// keep the order of phases
@@ -380,7 +319,7 @@ func CreateGraph(ctx Context) error {
 				continue
 			}
 			if planner := phasePlanners[phase]; planner != nil {
-				if err := planner.BuildEdges(cw, v); err != nil {
+				if err := planner.BuildEdges(ctx, v); err != nil {
 					return err
 				}
 
@@ -396,7 +335,7 @@ func CreateGraph(ctx Context) error {
 	if omit {
 		// Reset graph to indicate that no changes are needed
 		logger.Debug("No changes detected, skipping plan generation")
-		cw.Reset()
+		ctx.Reset()
 		return nil
 	}
 

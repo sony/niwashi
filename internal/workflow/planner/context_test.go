@@ -26,7 +26,6 @@ func newDiffMap() map[string]*state.Diff {
 	return map[string]*state.Diff{
 		state.MainStageName: {
 			Construct: &state.Difference{Node: []string{"cp"}},
-			Update:    &state.Difference{Node: []string{"cp-update"}},
 			Destruct:  &state.Difference{Node: []string{"cp-destruct"}},
 		},
 		"bootstrap": {
@@ -90,20 +89,18 @@ func Test_context_WithStage_Diff(t *testing.T) {
 	target := newStateWithPreStage()
 
 	tests := []struct {
-		name           string
-		op             string
-		stage          string
-		diffMap        map[string]*state.Diff
-		wantDiff       []string
-		wantUpdateDiff []string
+		name     string
+		op       string
+		stage    string
+		diffMap  map[string]*state.Diff
+		wantDiff []string
 	}{
 		{
-			name:           "construct uses construct and update diffs",
-			op:             recipe.OperationConstruct,
-			stage:          state.MainStageName,
-			diffMap:        newDiffMap(),
-			wantDiff:       []string{"cp"},
-			wantUpdateDiff: []string{"cp-update"},
+			name:     "construct uses only construct diff",
+			op:       recipe.OperationConstruct,
+			stage:    state.MainStageName,
+			diffMap:  newDiffMap(),
+			wantDiff: []string{"cp"},
 		},
 		{
 			name:     "destruct uses only destruct diff",
@@ -142,7 +139,6 @@ func Test_context_WithStage_Diff(t *testing.T) {
 			}
 
 			assertDiffNodes(t, "Diff()", ctx.Diff(), tt.wantDiff)
-			assertDiffNodes(t, "UpdateDiff()", ctx.UpdateDiff(), tt.wantUpdateDiff)
 		})
 	}
 }

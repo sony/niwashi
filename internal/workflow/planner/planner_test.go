@@ -69,12 +69,18 @@ func TestRunPlanners(t *testing.T) {
 		{
 			name: "construct",
 			op:   recipe.OperationConstruct,
-			diff: &state.Diff{Construct: state.ComputeConstructDiff(nil, &s.Stage)},
+			diff: func() *state.Diff {
+				d, _ := state.NewDiffForConstruct(nil, &s.Stage)
+				return d
+			}(),
 		},
 		{
 			name: "destruct",
 			op:   recipe.OperationDestruct,
-			diff: &state.Diff{Destruct: state.ComputeDestructDiff(&s.Stage, nil)},
+			diff: func() *state.Diff {
+				d, _ := state.NewDiffForDestruct(&s.Stage, nil)
+				return d
+			}(),
 		},
 	}
 	for _, tt := range tests {

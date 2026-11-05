@@ -6,6 +6,7 @@ package planner_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sony/niwashi/internal/cap"
@@ -506,5 +507,148 @@ func TestRecipeDagVertex_BuildRequiresEdge_SharesHostVertexAcrossStages(t *testi
 	hostId := workflow.MakeId(workflow.PhaseHost, host.Fqid(), "")
 	if len(initGraph.Vertices) != 1 || !initGraph.HasVertex(hostId) {
 		t.Errorf("init graph vertices = %v, want only %q", initGraph.Vertices, hostId)
+	}
+}
+
+// newRecipeWithTasks returns a node recipe with one task for each operation.
+func newRecipeWithTasks(id string, operations ...string) *recipe.Recipe {
+	r := newFixtureRecipe(recipe.KindNode, id)
+	for _, op := range operations {
+		r.Spec.Tasks = append(r.Spec.Tasks, &recipe.Task{Name: op, Operation: op})
+	}
+	return r
+}
+
+// buildCapabilityVertices builds the vertices of the capabilities of node1 in
+// a context of the operation, and returns the context.
+func buildCapabilityVertices(t *testing.T, op string, caps cap.CapabilityList, diff map[string]state.DifferenceStatus) (planner.Context, error) {
+	t.Helper()
+	finder := newFakeRecipeFinder(
+		newRecipeWithTasks("org/app", recipe.OperationConstruct, recipe.OperationUpdate, recipe.OperationDestruct),
+		newRecipeWithTasks("org/no-update", recipe.OperationConstruct, recipe.OperationDestruct),
+	)
+	ctx, err := planner.NewContext(op, finder).WithStage(state.MainStageName, newEmptyState(), newEmptyState(), nil)
+	if err != nil {
+		t.Fatalf("WithStage() error = %v", err)
+	}
+	err = planner.BuildCapabilityVertices(ctx, workflow.PhaseNode,
+		map[string]map[string]state.DifferenceStatus{"node1": diff},
+		func(name string) (cap.CapabilityList, error) {
+			if name != "node1" {
+				return nil, fmt.Errorf("unexpected node %q", name)
+			}
+			return caps, nil
+		})
+	return ctx, err
+}
+
+func vertexData(g workflow.Graph) map[string]any {
+	data := map[string]any{}
+	for _, v := range g.GetVertices() {
+		data[v.GetId()] = v.GetData()
+	}
+	return data
+}
+
+func TestBuildCapabilityVertices(t *testing.T) {
+	appJob := workflow.MakeId(workflow.PhaseNode, "org/app@1.0.0", "node1")
+	noUpdateJob := workflow.MakeId(workflow.PhaseNode, "org/no-update@1.0.0", "node1")
+	caps := cap.CapabilityList{
+		"org/app":       {Version: "1.0.0", Params: types.Params{"memory": "2048"}},
+		"org/no-update": {Version: "1.0.0"},
+	}
+
+	tests := []struct {
+		name string
+		op   string
+		diff map[string]state.DifferenceStatus
+		// the data of each vertex built, keyed by vertex ID
+		want        map[string]any
+		wantSkipped []string
+	}{
+		{
+			name: "construct without reason",
+			op:   recipe.OperationConstruct,
+			diff: map[string]state.DifferenceStatus{"org/app": {}, "org/no-update": {}},
+			want: map[string]any{
+				appJob:      types.Dict{"params": types.Dict{"memory": "2048"}},
+				noUpdateJob: types.Dict{},
+			},
+		},
+		{
+			name: "update with an update task",
+			op:   recipe.OperationConstruct,
+			diff: map[string]state.DifferenceStatus{"org/app": {Reason: state.ReasonUpdate}},
+			want: map[string]any{
+				appJob: types.Dict{"reason": state.ReasonUpdate, "params": types.Dict{"memory": "2048"}},
+			},
+		},
+		{
+			name: "deferred with an update task",
+			op:   recipe.OperationConstruct,
+			diff: map[string]state.DifferenceStatus{"org/app": {Reason: state.ReasonDeferred}},
+			want: map[string]any{
+				appJob: types.Dict{"reason": state.ReasonDeferred, "params": types.Dict{"memory": "2048"}},
+			},
+		},
+		{
+			// the change cannot be applied, so it is pending instead of a vertex
+			name:        "update without an update task",
+			op:          recipe.OperationConstruct,
+			diff:        map[string]state.DifferenceStatus{"org/no-update": {Reason: state.ReasonUpdate}},
+			want:        map[string]any{},
+			wantSkipped: []string{noUpdateJob},
+		},
+		{
+			name: "construct and update in one diff",
+			op:   recipe.OperationConstruct,
+			diff: map[string]state.DifferenceStatus{
+				"org/app":       {Reason: state.ReasonUpdate},
+				"org/no-update": {},
+			},
+			want: map[string]any{
+				appJob:      types.Dict{"reason": state.ReasonUpdate, "params": types.Dict{"memory": "2048"}},
+				noUpdateJob: types.Dict{},
+			},
+		},
+		{
+			name: "destruct",
+			op:   recipe.OperationDestruct,
+			diff: map[string]state.DifferenceStatus{"org/app": {}, "org/no-update": {}},
+			want: map[string]any{
+				appJob:      types.Dict{"params": types.Dict{"memory": "2048"}},
+				noUpdateJob: types.Dict{},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, err := buildCapabilityVertices(t, tt.op, caps, tt.diff)
+			if err != nil {
+				t.Fatalf("BuildCapabilityVertices() error = %v", err)
+			}
+			if got := vertexData(ctx.Graph()); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("vertices = %v, want %v", got, tt.want)
+			}
+			skipped := ctx.(interface{ SkippedRecipe() []string }).SkippedRecipe()
+			if !slices.Equal(skipped, tt.wantSkipped) {
+				t.Errorf("skipped recipes = %v, want %v", skipped, tt.wantSkipped)
+			}
+		})
+	}
+
+	errorTests := []struct {
+		name string
+		diff map[string]state.DifferenceStatus
+	}{
+		{name: "unknown reason", diff: map[string]state.DifferenceStatus{"org/app": {Reason: "upgrade"}}},
+		{name: "capability not on the node", diff: map[string]state.DifferenceStatus{"org/missing": {}}},
+	}
+	for _, tt := range errorTests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := buildCapabilityVertices(t, recipe.OperationConstruct, caps, tt.diff); err == nil {
+				t.Errorf("BuildCapabilityVertices() error = nil, want an error")
+			}
+		})
 	}
 }

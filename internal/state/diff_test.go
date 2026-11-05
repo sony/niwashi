@@ -286,9 +286,9 @@ func TestOperationFor(t *testing.T) {
 		{name: "destruct with update", operation: destruct, reason: ReasonUpdate, want: destruct},
 		{name: "destruct with deferred", operation: destruct, reason: ReasonDeferred, want: destruct},
 		{name: "destruct with an unknown reason", operation: destruct, reason: "upgrade", want: destruct},
-		// the planner passes update while it builds the vertices of the update diff
-		{name: "update without reason", operation: update, reason: ReasonNone, want: update},
-		{name: "update with update", operation: update, reason: ReasonUpdate, want: update},
+		// update is what a reason leads to, not an operation to start from
+		{name: "update without reason", operation: update, reason: ReasonNone, wantErr: true},
+		{name: "update with update", operation: update, reason: ReasonUpdate, wantErr: true},
 		{name: "unknown operation", operation: "upgrade", reason: ReasonNone, wantErr: true},
 		{name: "empty operation", operation: "", reason: ReasonUpdate, wantErr: true},
 	}
