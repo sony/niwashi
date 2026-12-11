@@ -5,6 +5,7 @@ package types
 
 import (
 	"fmt"
+	"maps"
 
 	"gopkg.in/yaml.v3"
 )
@@ -47,6 +48,15 @@ func (i Imports) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (i Imports) Equal(other Imports) bool {
+	return maps.EqualFunc(i, other, func(a, b *Import) bool {
+		if a == nil || b == nil {
+			return a == b
+		}
+		return *a == *b
+	})
 }
 
 type Import struct {

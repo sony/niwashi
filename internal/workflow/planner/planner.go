@@ -17,6 +17,7 @@ import (
 	"github.com/sony/niwashi/internal/profile"
 	"github.com/sony/niwashi/internal/recipe"
 	"github.com/sony/niwashi/internal/state"
+	"github.com/sony/niwashi/internal/types"
 	"github.com/sony/niwashi/internal/workflow"
 )
 
@@ -211,6 +212,8 @@ func (p *Planner) newPlanData() *plan.Plan {
 func (p *Planner) computeDiff(stages []string) (map[string]*state.Diff, error) {
 	diffMap := make(map[string]*state.Diff)
 
+	exports := map[string]state.ExportStatus{}
+
 	for _, stage := range stages {
 		var diff *state.Diff
 		var err error
@@ -218,10 +221,28 @@ func (p *Planner) computeDiff(stages []string) (map[string]*state.Diff, error) {
 		target, _ := p.target.FindStage(stage)
 		switch p.mode {
 		case plan.ModeDefault:
-			if diff, err = state.NewDiffForConstruct(initial, target); err != nil {
+			if diff, err = state.NewDiffForConstruct(initial, target, exports); err != nil {
 				return nil, err
 			}
 			diffMap[stage] = diff
+
+			for exportName, exp := range initial.ExportMerge(target) {
+				if !diff.Construct.Contains(exp) {
+					v, err := initial.GetExportValue(exp)
+					if err != nil {
+						return nil, err
+					}
+
+					exports[exportName] = state.ExportStatus{
+						Resolved: true,
+						Hash:     types.MakeHash(v),
+					}
+				} else {
+					exports[exportName] = state.ExportStatus{
+						Resolved: false,
+					}
+				}
+			}
 
 		case plan.ModeDestroy, plan.ModePrune:
 			if diff, err = state.NewDiffForDestruct(initial, target); err != nil {

@@ -37,6 +37,11 @@ type DifferenceStatus struct {
 	Reason string `json:"reason,omitempty" yaml:"reason,omitempty"`
 }
 
+type ExportStatus struct {
+	Resolved bool
+	Hash     string
+}
+
 func (c *CapabilityDiff) IsEmpty() bool {
 	return c == nil || (len(c.Node) == 0 && len(c.Cluster) == 0)
 }
@@ -147,8 +152,74 @@ func differenceCap[T *node.Node | *cluster.Cluster](a, b map[string]T, getCaps f
 	return result
 }
 
+func getUpdateReason(capA, capB *cap.Capability, exports map[string]ExportStatus) (string, error) {
+
+	versionA, err := semver.NewVersion(capA.Version)
+	if err != nil {
+		return "", err
+	}
+	versionB, err := semver.NewVersion(capB.Version)
+	if err != nil {
+		return "", err
+	}
+
+	// Upgrade check:
+	// Version B > version A means "Update"
+	// e.g., versionB = 1.1.0, versionA = 1.0.0
+	if versionB.GreaterThan(versionA) {
+		return ReasonUpdate, nil
+	}
+
+	// Downgrade check:
+	// Version B < version A means "error"
+	// e.g., versionB = 1.0.0, versionA = 1.1.0
+	if versionB.LessThan(versionA) {
+		return "", fmt.Errorf("older version in target")
+	}
+
+	// VersionB = VersionA means no update or deferred update
+	// same version, check for parameter changes
+	if capA.Params.Hash() != capB.Params.Hash() {
+		return ReasonUpdate, nil
+	}
+
+	if !capA.Import.Equal(capB.Import) {
+		return ReasonUpdate, nil
+	}
+
+	// Deferred update check
+	reason := ReasonNone
+	for key, imp := range capB.Import {
+		st, exist := exports[imp.From]
+
+		if !exist {
+			if !imp.Optional {
+				return "", fmt.Errorf("param %q: export %q not found in the preceding stages", key, imp.From)
+			}
+
+			if _, ok := capA.Imported[key]; ok {
+				reason = ReasonUpdate
+			}
+		} else if !st.Resolved {
+			reason = ReasonDeferred
+		} else {
+			h, exist := capA.Imported[key]
+			if !exist || st.Hash != h {
+				reason = ReasonUpdate
+			}
+		}
+
+		if reason == ReasonUpdate {
+			break
+		}
+	}
+
+	return reason, nil
+}
+
 // compute node capability difference for changed params : a - b
-func differenceCapChange[T *node.Node | *cluster.Cluster](a, b map[string]T, getCaps func(T) cap.CapabilityList) (map[string]map[string]DifferenceStatus, error) {
+func differenceCapChange[T *node.Node | *cluster.Cluster](
+	a, b map[string]T, getCaps func(T) cap.CapabilityList, exports map[string]ExportStatus) (map[string]map[string]DifferenceStatus, error) {
 	// a->b
 	// recipe version: check semver
 	// params: compute hash and compare for changes
@@ -172,36 +243,13 @@ func differenceCapChange[T *node.Node | *cluster.Cluster](a, b map[string]T, get
 				continue
 			}
 
-			versionA, err := semver.NewVersion(capA.Version)
+			reason, err := getUpdateReason(capA, capB, exports)
 			if err != nil {
-				return nil, err
-			}
-			versionB, err := semver.NewVersion(capB.Version)
-			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("capability %s of %s: %w", capName, name, err)
 			}
 
-			// compare semver of the capability
-			// - newer version, then store the difference
-			// - same version, check for parameter hash changes
-			// - older version, then return error
-
-			if versionB.GreaterThan(versionA) {
-				// Version B is greater than version A. means "Upgrade"
-				// e.g., versionA = 1.0.0, versionB = 1.1.0
-				// newer version, then store the difference
-				d[capName] = DifferenceStatus{Reason: ReasonUpdate}
-			} else if versionB.Equal(versionA) {
-				// same version, check for parameter changes
-				if capA.Params.Hash() != capB.Params.Hash() {
-					d[capName] = DifferenceStatus{Reason: ReasonUpdate}
-				}
-
-				// todo: check deferred update
-			} else {
-				// This means "Downgrade"
-				// older version, then return error
-				return nil, fmt.Errorf("capability %s of %s has older version in target", capName, name)
+			if reason != ReasonNone {
+				d[capName] = DifferenceStatus{Reason: reason}
 			}
 		}
 		if len(d) > 0 {
@@ -216,7 +264,7 @@ func differenceCapChange[T *node.Node | *cluster.Cluster](a, b map[string]T, get
 	return result, nil
 }
 
-func newAppearanceDifference(a, b *State) *Difference {
+func newAppearanceDifference(a, b *Stage) *Difference {
 
 	// compute appearance difference between a and b
 
@@ -235,7 +283,7 @@ func newAppearanceDifference(a, b *State) *Difference {
 	}
 }
 
-func newUpdateDifference(initial, target *State) (*Difference, error) {
+func newUpdateDifference(initial, target *Stage, exports map[string]ExportStatus) (*Difference, error) {
 	// compute the following changes:
 	// - recipe version changes
 	// - params changes
@@ -245,7 +293,7 @@ func newUpdateDifference(initial, target *State) (*Difference, error) {
 	// Check Capability params
 	capDiff, err := differenceCapChange(initial.Inventory.Nodes, target.Inventory.Nodes, func(n *node.Node) cap.CapabilityList {
 		return n.Capabilities
-	})
+	}, exports)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +301,7 @@ func newUpdateDifference(initial, target *State) (*Difference, error) {
 
 	capDiff, err = differenceCapChange(initial.Inventory.Clusters, target.Inventory.Clusters, func(n *cluster.Cluster) cap.CapabilityList {
 		return n.Capabilities
-	})
+	}, exports)
 	if err != nil {
 		return nil, err
 	}
@@ -262,22 +310,17 @@ func newUpdateDifference(initial, target *State) (*Difference, error) {
 	return diff, nil
 }
 
-func newEmptyState() *State {
-	return &State{
-		Stage: Stage{
-			Inventory: &Inventory{
-				Nodes:    nil,
-				Clusters: nil,
-			},
-			Infrastructure: &Infrastructure{
-				Generators: nil,
-			},
+func normalizeForDiff(s *Stage) *Stage {
+	ret := &Stage{
+		Inventory: &Inventory{
+			Nodes:    nil,
+			Clusters: nil,
+		},
+		Infrastructure: &Infrastructure{
+			Generators: nil,
 		},
 	}
-}
 
-func normalizeForDiff(s *Stage) *State {
-	ret := newEmptyState()
 	if s == nil {
 		return ret
 	}
@@ -293,14 +336,14 @@ func normalizeForDiff(s *Stage) *State {
 	return ret
 }
 
-func NewDiffForConstruct(initial, target *Stage) (*Diff, error) {
+func NewDiffForConstruct(initial, target *Stage, exports map[string]ExportStatus) (*Diff, error) {
 
 	i := normalizeForDiff(initial)
 	t := normalizeForDiff(target)
 
 	d := newAppearanceDifference(t, i)
 
-	ud, err := newUpdateDifference(i, t)
+	ud, err := newUpdateDifference(i, t, exports)
 	if err != nil {
 		return nil, err
 	}
@@ -356,4 +399,28 @@ func OperationFor(operation, reason string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported operation %q", operation)
 	}
+}
+
+func (d *Difference) Contains(exp *Export) bool {
+	if d == nil {
+		return false
+	}
+
+	if exp.Node != "" {
+		n, exists := d.Capability.Node[exp.Node]
+		if !exists {
+			return false
+		}
+		_, existCap := n[exp.Capability]
+		return existCap
+
+	} else if exp.Cluster != "" {
+		c, exists := d.Capability.Cluster[exp.Cluster]
+		if !exists {
+			return false
+		}
+		_, existCap := c[exp.Capability]
+		return existCap
+	}
+	return false
 }

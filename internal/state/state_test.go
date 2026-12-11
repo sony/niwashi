@@ -199,7 +199,7 @@ func TestState_StageView_InitStage(t *testing.T) {
 // it is the only diff.
 func newConstructDiff(t *testing.T, initial, target *state.Stage) *state.Difference {
 	t.Helper()
-	d, err := state.NewDiffForConstruct(initial, target)
+	d, err := state.NewDiffForConstruct(initial, target, nil)
 	if err != nil {
 		t.Fatalf("NewDiffForConstruct() error = %v", err)
 	}

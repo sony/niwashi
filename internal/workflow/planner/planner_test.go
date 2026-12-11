@@ -70,7 +70,7 @@ func TestRunPlanners(t *testing.T) {
 			name: "construct",
 			op:   recipe.OperationConstruct,
 			diff: func() *state.Diff {
-				d, _ := state.NewDiffForConstruct(nil, &s.Stage)
+				d, _ := state.NewDiffForConstruct(nil, &s.Stage, nil)
 				return d
 			}(),
 		},

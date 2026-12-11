@@ -5,6 +5,7 @@ package types_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -198,5 +199,79 @@ func TestImport_UnmarshalYAML(t *testing.T) {
 				t.Errorf("decoded = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestImports_Equal(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b types.Imports
+		want bool
+	}{
+		{name: "both nil", want: true},
+		{name: "nil and empty", a: nil, b: types.Imports{}, want: true},
+		{
+			name: "same mapping",
+			a:    types.Imports{"cert": {From: "ca"}, "key": {From: "k", Optional: true}},
+			b:    types.Imports{"cert": {From: "ca"}, "key": {From: "k", Optional: true}},
+			want: true,
+		},
+		{name: "nil and non-empty", a: nil, b: types.Imports{"cert": {From: "ca"}}, want: false},
+		{
+			name: "different keys",
+			a:    types.Imports{"cert": {From: "ca"}},
+			b:    types.Imports{"ca": {From: "ca"}},
+			want: false,
+		},
+		{
+			name: "one more key",
+			a:    types.Imports{"cert": {From: "ca"}},
+			b:    types.Imports{"cert": {From: "ca"}, "key": {From: "k"}},
+			want: false,
+		},
+		{
+			name: "different from",
+			a:    types.Imports{"cert": {From: "ca"}},
+			b:    types.Imports{"cert": {From: "other"}},
+			want: false,
+		},
+		{
+			name: "different optional",
+			a:    types.Imports{"cert": {From: "ca"}},
+			b:    types.Imports{"cert": {From: "ca", Optional: true}},
+			want: false,
+		},
+		{name: "both elements nil", a: types.Imports{"cert": nil}, b: types.Imports{"cert": nil}, want: true},
+		{name: "one element nil", a: types.Imports{"cert": nil}, b: types.Imports{"cert": {From: "ca"}}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.a.Equal(tt.b); got != tt.want {
+				t.Errorf("%v.Equal(%v) = %v, want %v", tt.a, tt.b, got, tt.want)
+			}
+			if got := tt.b.Equal(tt.a); got != tt.want {
+				t.Errorf("%v.Equal(%v) = %v, want %v", tt.b, tt.a, got, tt.want)
+			}
+		})
+	}
+}
+
+// The import recorded in state.json is the one in the plan, written and read
+// back as JSON; it must still be equal to the one in the target.
+func TestImports_Equal_JSONRoundTrip(t *testing.T) {
+	imports := types.Imports{
+		"cert": {From: "ca"},
+		"key":  {From: "k", Optional: true},
+	}
+	b, err := json.Marshal(imports)
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	var got types.Imports
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if !got.Equal(imports) {
+		t.Errorf("%s read back as %v, want equal to %v", b, got, imports)
 	}
 }

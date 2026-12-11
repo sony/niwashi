@@ -4,6 +4,7 @@
 package state
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -130,7 +131,7 @@ func Test_differenceCapChange(t *testing.T) {
 					"cap1": {Version: "1.0.0"},
 				}),
 			},
-			wantErr: "capability cap1 of node1 has older version in target",
+			wantErr: "capability cap1 of node1: older version in target",
 		},
 		{
 			name: "invalid version in initial state is an error",
@@ -220,7 +221,7 @@ func Test_differenceCapChange(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := differenceCapChange(tt.a, tt.b, getNodeCaps)
+			got, err := differenceCapChange(tt.a, tt.b, getNodeCaps, nil)
 
 			if tt.wantErr != "" {
 				if err == nil {
@@ -254,13 +255,243 @@ func Test_differenceCapChange_cluster(t *testing.T) {
 		"cluster1": {Capabilities: cap.CapabilityList{"cap1": {Version: "1.1.0"}}},
 	}
 
-	got, err := differenceCapChange(a, b, getClusterCaps)
+	got, err := differenceCapChange(a, b, getClusterCaps, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	want := map[string]map[string]DifferenceStatus{"cluster1": {"cap1": DifferenceStatus{Reason: ReasonUpdate}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("differenceCapChange() = %v, want %v", got, want)
+	}
+}
+
+func Test_getUpdateReason(t *testing.T) {
+	const (
+		oldHash = "old-hash"
+		newHash = "new-hash"
+	)
+	// capA is the capability in the initial state, and capB the one in the target
+	newCaps := func(imported map[string]string, imports types.Imports) (*cap.Capability, *cap.Capability) {
+		return &cap.Capability{Version: "1.0.0", Import: imports, Imported: imported},
+			&cap.Capability{Version: "1.0.0", Import: imports}
+	}
+	importsOf := func(from ...string) types.Imports {
+		imports := types.Imports{}
+		for i, f := range from {
+			imports[fmt.Sprintf("key%d", i)] = &types.Import{From: f}
+		}
+		return imports
+	}
+	exports := map[string]ExportStatus{
+		"same":       {Resolved: true, Hash: oldHash},
+		"changed":    {Resolved: true, Hash: newHash},
+		"unresolved": {Resolved: false},
+	}
+
+	tests := []struct {
+		name     string
+		imported map[string]string
+		imports  types.Imports
+		want     string
+		wantErr  bool
+	}{
+		{name: "no import", want: ReasonNone},
+		{
+			name:     "resolved export with the same hash",
+			imported: map[string]string{"key0": oldHash},
+			imports:  importsOf("same"),
+			want:     ReasonNone,
+		},
+		{
+			name:     "resolved export with another hash",
+			imported: map[string]string{"key0": oldHash},
+			imports:  importsOf("changed"),
+			want:     ReasonUpdate,
+		},
+		{
+			// the export appeared after the last apply
+			name:    "resolved export not imported before",
+			imports: importsOf("same"),
+			want:    ReasonUpdate,
+		},
+		{
+			name:     "unresolved export",
+			imported: map[string]string{"key0": oldHash},
+			imports:  importsOf("unresolved"),
+			want:     ReasonDeferred,
+		},
+		{
+			name:     "unresolved export and resolved export with the same hash",
+			imported: map[string]string{"key0": oldHash, "key1": oldHash},
+			imports:  importsOf("unresolved", "same"),
+			want:     ReasonDeferred,
+		},
+		{
+			// update wins over deferred, whichever key is looked at first
+			name:     "unresolved export and resolved export with another hash",
+			imported: map[string]string{"key0": oldHash, "key1": oldHash},
+			imports:  importsOf("unresolved", "changed"),
+			want:     ReasonUpdate,
+		},
+		{
+			name:    "optional export that does not exist and was not imported",
+			imports: types.Imports{"key0": {From: "missing", Optional: true}},
+			want:    ReasonNone,
+		},
+		{
+			// the export disappeared after the last apply
+			name:     "optional export that does not exist but was imported",
+			imported: map[string]string{"key0": oldHash},
+			imports:  types.Imports{"key0": {From: "missing", Optional: true}},
+			want:     ReasonUpdate,
+		},
+		{
+			name:    "required export that does not exist",
+			imports: importsOf("missing"),
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			capA, capB := newCaps(tt.imported, tt.imports)
+			got, err := getUpdateReason(capA, capB, exports)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("getUpdateReason() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("getUpdateReason() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_getUpdateReason_ImportMapping(t *testing.T) {
+	const hash = "hash"
+	exports := map[string]ExportStatus{
+		"same":       {Resolved: true, Hash: hash},
+		"also-same":  {Resolved: true, Hash: hash},
+		"unresolved": {Resolved: false},
+	}
+
+	tests := []struct {
+		name     string
+		importsA types.Imports // the import in the initial state
+		importsB types.Imports // the import in the target
+		imported map[string]string
+		want     string
+	}{
+		{
+			name:     "same mapping with the same value",
+			importsA: types.Imports{"cert": {From: "same"}},
+			importsB: types.Imports{"cert": {From: "same"}},
+			imported: map[string]string{"cert": hash},
+			want:     ReasonNone,
+		},
+		{
+			// the key is no longer imported, so the param is no longer injected
+			name:     "removed key",
+			importsA: types.Imports{"cert": {From: "same"}},
+			importsB: nil,
+			imported: map[string]string{"cert": hash},
+			want:     ReasonUpdate,
+		},
+		{
+			// the value is unknown, but the mapping alone is a change
+			name:     "added key from an unresolved export",
+			importsA: nil,
+			importsB: types.Imports{"cert": {From: "unresolved"}},
+			want:     ReasonUpdate,
+		},
+		{
+			// the value of the new export is the same as the one imported
+			name:     "changed from with the same value",
+			importsA: types.Imports{"cert": {From: "same"}},
+			importsB: types.Imports{"cert": {From: "also-same"}},
+			imported: map[string]string{"cert": hash},
+			want:     ReasonUpdate,
+		},
+		{
+			// the export does not exist either way, so only the mapping changes
+			name:     "changed optional of a missing export",
+			importsA: types.Imports{"cert": {From: "missing"}},
+			importsB: types.Imports{"cert": {From: "missing", Optional: true}},
+			want:     ReasonUpdate,
+		},
+		{
+			name:     "added optional key from a missing export",
+			importsA: nil,
+			importsB: types.Imports{"cert": {From: "missing", Optional: true}},
+			want:     ReasonUpdate,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			capA := &cap.Capability{Version: "1.0.0", Import: tt.importsA, Imported: tt.imported}
+			capB := &cap.Capability{Version: "1.0.0", Import: tt.importsB}
+			got, err := getUpdateReason(capA, capB, exports)
+			if err != nil {
+				t.Fatalf("getUpdateReason() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("getUpdateReason() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_getUpdateReason_VersionAndParams(t *testing.T) {
+	// an unresolved import, which alone would make the capability deferred
+	imports := types.Imports{"key0": {From: "unresolved"}}
+	exports := map[string]ExportStatus{"unresolved": {Resolved: false}}
+
+	tests := []struct {
+		name    string
+		capA    *cap.Capability
+		capB    *cap.Capability
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "upgraded version is an update",
+			capA: &cap.Capability{Version: "1.0.0", Import: imports},
+			capB: &cap.Capability{Version: "1.1.0", Import: imports},
+			want: ReasonUpdate,
+		},
+		{
+			name: "changed params is an update",
+			capA: &cap.Capability{Version: "1.0.0", Params: types.Params{"a": "1"}, Import: imports},
+			capB: &cap.Capability{Version: "1.0.0", Params: types.Params{"a": "2"}, Import: imports},
+			want: ReasonUpdate,
+		},
+		{
+			name:    "downgraded version is an error",
+			capA:    &cap.Capability{Version: "1.1.0"},
+			capB:    &cap.Capability{Version: "1.0.0"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid version in initial state is an error",
+			capA:    &cap.Capability{Version: "not-a-version"},
+			capB:    &cap.Capability{Version: "1.0.0"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid version in target state is an error",
+			capA:    &cap.Capability{Version: "1.0.0"},
+			capB:    &cap.Capability{Version: "not-a-version"},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := getUpdateReason(tt.capA, tt.capB, exports)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("getUpdateReason() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("getUpdateReason() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
